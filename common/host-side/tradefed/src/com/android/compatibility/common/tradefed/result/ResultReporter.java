@@ -39,6 +39,7 @@ import com.android.tradefed.config.OptionClass;
 import com.android.tradefed.config.OptionCopier;
 import com.android.tradefed.invoker.IInvocationContext;
 import com.android.tradefed.log.LogUtil.CLog;
+import com.android.tradefed.metrics.proto.MetricMeasurement.Metric;
 import com.android.tradefed.result.FileInputStreamSource;
 import com.android.tradefed.result.ILogSaver;
 import com.android.tradefed.result.ILogSaverListener;
@@ -56,6 +57,7 @@ import com.android.tradefed.util.FileUtil;
 import com.android.tradefed.util.StreamUtil;
 import com.android.tradefed.util.TimeUtil;
 import com.android.tradefed.util.ZipUtil;
+import com.android.tradefed.util.proto.TfMetricProtoUtil;
 
 import com.google.common.annotations.VisibleForTesting;
 
@@ -270,7 +272,7 @@ public class ResultReporter implements ILogSaverListener, ITestInvocationListene
                     mResultDir.getAbsolutePath());
         }
 
-        debug("Results Directory: " + mResultDir.getAbsolutePath());
+        debug("Results Directory: %s", mResultDir.getAbsolutePath());
 
         mUploader = new ResultUploader(mResultServer, mBuildHelper.getSuiteName());
         try {
@@ -340,17 +342,17 @@ public class ResultReporter implements ILogSaverListener, ITestInvocationListene
      * {@inheritDoc}
      */
     @Override
-    public void testEnded(TestDescription test, Map<String, String> metrics) {
+    public void testEnded(TestDescription test, HashMap<String, Metric> metrics) {
         if (mCurrentResult.getResultStatus() == TestStatus.FAIL) {
             // Test has previously failed.
             return;
         }
         // device test can have performance results in test metrics
-        String perfResult = metrics.get(RESULT_KEY);
+        Metric perfResult = metrics.get(RESULT_KEY);
         ReportLog report = null;
         if (perfResult != null) {
             try {
-                report = ReportLog.parse(perfResult);
+                report = ReportLog.parse(perfResult.getMeasurements().getSingleString());
             } catch (XmlPullParserException | IOException e) {
                 e.printStackTrace();
             }
@@ -403,6 +405,14 @@ public class ResultReporter implements ILogSaverListener, ITestInvocationListene
      */
     @Override
     public void testRunEnded(long elapsedTime, Map<String, String> metrics) {
+        testRunEnded(elapsedTime, TfMetricProtoUtil.upgradeConvert(metrics));
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void testRunEnded(long elapsedTime, HashMap<String, Metric> metrics) {
         mCurrentModuleResult.inProgress(false);
         mCurrentModuleResult.addRuntime(elapsedTime);
         if (!mModuleWasDone && mCanMarkDone) {
