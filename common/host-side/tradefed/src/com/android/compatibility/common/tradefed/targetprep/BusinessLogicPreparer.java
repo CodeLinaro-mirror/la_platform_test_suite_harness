@@ -26,10 +26,14 @@ import com.android.tradefed.config.Option;
 import com.android.tradefed.config.OptionClass;
 import com.android.tradefed.device.DeviceNotAvailableException;
 import com.android.tradefed.device.ITestDevice;
+import com.android.tradefed.invoker.IInvocationContext;
 import com.android.tradefed.log.LogUtil.CLog;
 import com.android.tradefed.targetprep.BuildError;
 import com.android.tradefed.targetprep.ITargetCleaner;
 import com.android.tradefed.targetprep.TargetSetupError;
+import com.android.tradefed.testtype.IAbi;
+import com.android.tradefed.testtype.IAbiReceiver;
+import com.android.tradefed.testtype.IInvocationContextReceiver;
 import com.android.tradefed.testtype.suite.TestSuiteInfo;
 import com.android.tradefed.util.FileUtil;
 import com.android.tradefed.util.MultiMap;
@@ -51,6 +55,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.DataOutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -62,8 +68,9 @@ import java.util.Set;
 /**
  * Pushes business Logic to the host and the test device, for use by test cases in the test suite.
  */
-@OptionClass(alias="business-logic-preparer")
-public class BusinessLogicPreparer implements ITargetCleaner {
+@OptionClass(alias = "business-logic-preparer")
+public class BusinessLogicPreparer implements IAbiReceiver, IInvocationContextReceiver,
+        ITargetCleaner {
 
     /* Placeholder in the service URL for the suite to be configured */
     private static final String SUITE_PLACEHOLDER = "{suite-name}";
@@ -126,8 +133,37 @@ public class BusinessLogicPreparer implements ITargetCleaner {
             "connection to the business logic service, in seconds.")
     private int mMaxConnectionTime = DEFAULT_CONNECTION_TIME;
 
+    @Option(name = "config-filename", description = "The module name for module-level " +
+            "configurations, or the suite name for suite-level configurations. Will lookup " +
+            "suite name if not provided.")
+    private String mModuleName = null;
+
+    @Option(name = "version", description = "The module configuration version to retrieve.")
+    private String mModuleVersion = null;
+
     private String mDeviceFilePushed;
     private String mHostFilePushed;
+    private IAbi mAbi = null;
+    private IInvocationContext mModuleContext = null;
+
+    /** {@inheritDoc} */
+    @Override
+    public void setAbi(IAbi abi) {
+        mAbi = abi;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public IAbi getAbi() {
+        return mAbi;
+    }
+
+
+    /** {@inheritDoc} */
+    @Override
+    public void setInvocationContext(IInvocationContext invocationContext) {
+        mModuleContext = invocationContext;
+    }
 
     /**
      * {@inheritDoc}
@@ -135,19 +171,29 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     @Override
     public void setUp(ITestDevice device, IBuildInfo buildInfo) throws TargetSetupError, BuildError,
             DeviceNotAvailableException {
-        String requestString = buildRequestString(device, buildInfo);
+        // Ensure mModuleName is set.
+        if (mModuleName == null) {
+            mModuleName = getSuiteName();
+            CLog.w("Option config-filename isn't set. Using suite-name '%s'", mModuleName);
+        }
+        if (mModuleVersion == null) {
+            CLog.w("Option version isn't set. Using 'null' instead.");
+            mModuleVersion = "null";
+        }
+        String requestParams = buildRequestParams(device, buildInfo);
+        String baseUrl = mUrl.replace(SUITE_PLACEHOLDER, getSuiteName());
         String businessLogicString = null;
         // use cached business logic string if options are set accordingly and cache is valid,
         // otherwise proceed with remote download.
-        if (!shouldReadCache() || (businessLogicString = readFromCache(requestString)) == null) {
+        if (!shouldReadCache()
+                || (businessLogicString = readFromCache(baseUrl, requestParams)) == null) {
             CLog.i("Attempting to connect to business logic service...");
         }
         long start = System.currentTimeMillis();
         while (businessLogicString == null
                 && System.currentTimeMillis() < (start + (mMaxConnectionTime * 1000))) {
             try {
-                URL request = new URL(requestString);
-                businessLogicString = StreamUtil.getStringFromStream(request.openStream());
+                businessLogicString = doPost(baseUrl, requestParams);
                 businessLogicString = addRuntimeConfig(businessLogicString, buildInfo);
             } catch (IOException e) {
                 // ignore, re-attempt connection with remaining time
@@ -162,15 +208,15 @@ public class BusinessLogicPreparer implements ITargetCleaner {
                 return;
             } else {
                 throw new TargetSetupError(String.format("Cannot connect to business logic "
-                        + "service for suite %s.\nIf this problem persists, re-invoking with "
+                        + "service for config %s.\nIf this problem persists, re-invoking with "
                         + "option '--ignore-business-logic-failure' will cause tests to execute "
                         + "anyways (though tests depending on the remote configuration will fail).",
-                        TestSuiteInfo.getInstance().getName()), device.getDeviceDescriptor());
+                        mModuleName), device.getDeviceDescriptor());
             }
         }
 
         if (shouldWriteCache()) {
-            writeToCache(businessLogicString, requestString, mCleanCache);
+            writeToCache(businessLogicString, baseUrl, requestParams, mCleanCache);
         }
         // Push business logic string to host file
         try {
@@ -178,11 +224,13 @@ public class BusinessLogicPreparer implements ITargetCleaner {
             FileUtil.writeToFile(businessLogicString, hostFile);
             mHostFilePushed = hostFile.getAbsolutePath();
             CompatibilityBuildHelper buildHelper = new CompatibilityBuildHelper(buildInfo);
-            buildHelper.setBusinessLogicHostFile(hostFile);
+            // Ensure bitness is set.
+            String bitness = (mAbi != null) ? mAbi.getBitness() : "";
+            buildHelper.setBusinessLogicHostFile(hostFile, bitness + mModuleName);
         } catch (IOException e) {
             throw new TargetSetupError(String.format(
-                    "Retrieved business logic for suite %s could not be written to host",
-                    TestSuiteInfo.getInstance().getName()), device.getDeviceDescriptor());
+                    "Retrieved business logic for config %s could not be written to host",
+                    mModuleName), device.getDeviceDescriptor());
         }
         // Push business logic string to device file
         removeDeviceFile(device); // remove any existing business logic file from device
@@ -190,28 +238,24 @@ public class BusinessLogicPreparer implements ITargetCleaner {
             mDeviceFilePushed = BusinessLogic.DEVICE_FILE;
         } else {
             throw new TargetSetupError(String.format(
-                    "Retrieved business logic for suite %s could not be written to device %s",
-                    TestSuiteInfo.getInstance().getName(), device.getSerialNumber()),
-                    device.getDeviceDescriptor());
+                    "Retrieved business logic for config %s could not be written to device %s",
+                    mModuleName, device.getSerialNumber()), device.getDeviceDescriptor());
         }
     }
 
     /** Helper to populate the business logic service request with info about the device. */
     @VisibleForTesting
-    String buildRequestString(ITestDevice device, IBuildInfo buildInfo)
+    String buildRequestParams(ITestDevice device, IBuildInfo buildInfo)
             throws DeviceNotAvailableException {
         CompatibilityBuildHelper buildHelper = new CompatibilityBuildHelper(buildInfo);
-        String baseUrl = mUrl.replace(SUITE_PLACEHOLDER, getSuiteName());
         MultiMap<String, String> paramMap = new MultiMap<>();
-        paramMap.put("suite_version", buildHelper.getSuiteVersion());
-        paramMap.put("oem", String.valueOf(PropertyUtil.getManufacturer(device)));
-        String accessToken = getToken();
-        // Add api key (not authenticated) or Oath token, but not both.
-        if (Strings.isNullOrEmpty(accessToken)) {
-            paramMap.put("key", mApiKey);
-        } else {
-            paramMap.put("access_token", accessToken);
+        String suiteVersion = buildHelper.getSuiteVersion();
+        if (suiteVersion == null) {
+            suiteVersion = "null";
         }
+        paramMap.put("suite_version", suiteVersion);
+        paramMap.put("module_version", mModuleVersion);
+        paramMap.put("oem", String.valueOf(PropertyUtil.getManufacturer(device)));
         for (String feature : getBusinessLogicFeatures(device, buildInfo)) {
             paramMap.put("features", feature);
         }
@@ -224,16 +268,37 @@ public class BusinessLogicPreparer implements ITargetCleaner {
         for (String deviceInfo : getExtendedDeviceInfo(buildInfo)) {
             paramMap.put("device_info", deviceInfo);
         }
-
         IHttpHelper helper = new HttpHelper();
-        String requestString = helper.buildUrl(baseUrl, paramMap);
-        CLog.d("Built request string: \"%s\"", requestString);
-        return requestString;
+        String paramString = helper.buildParameters(paramMap);
+        CLog.d("Built param string: \"%s\"", paramString);
+        return paramString;
     }
 
+    /**
+     * Return the the first element of test-suite-tag from configuration if it's not empty,
+     * otherwise, return the name from test-suite-info.properties.
+     */
     @VisibleForTesting
     String getSuiteName() {
-        return TestSuiteInfo.getInstance().getName().toLowerCase();
+        String suiteName = null;
+        if (mModuleContext == null) {
+            suiteName = TestSuiteInfo.getInstance().getName().toLowerCase();
+        } else {
+            List<String> testSuiteTags = mModuleContext.getConfigurationDescriptor().
+                    getSuiteTags();
+            if (!testSuiteTags.isEmpty()) {
+                if (testSuiteTags.size() >= 2) {
+                    CLog.i("More than 2 test-suite-tag are defined. test-suite-tag: " +
+                        testSuiteTags);
+                }
+                suiteName = testSuiteTags.get(0).toLowerCase();
+                CLog.i("Using %s from test suite tags to get value from dynamic config", suiteName);
+            } else {
+                suiteName = TestSuiteInfo.getInstance().getName().toLowerCase();
+                CLog.i("Using %s from TestSuiteInfo to get value from dynamic config", suiteName);
+            }
+        }
+        return suiteName;
     }
 
     /* Get device properties list, with element format "<property_name>:<property_value>" */
@@ -375,10 +440,10 @@ public class BusinessLogicPreparer implements ITargetCleaner {
      * - The cached file is timestamped more than BL_CACHE_DAYS prior to now
      * In the last two cases, the file is deleted so an up-to-date configuration may be cached anew
      */
-    private static synchronized String readFromCache(String url) {
-        // url hashCode makes file unique, in case host runs invocations for different
+    private static synchronized String readFromCache(String baseUrl, String params) {
+        // baseUrl + params hashCode makes file unique, in case host runs invocations for different
         // device builds and/or test suites using business logic
-        File cachedFile = getCachedFile(url);
+        File cachedFile = getCachedFile(baseUrl, params);
         if (!cachedFile.exists()) {
             CLog.i("No cached business logic found");
             return null;
@@ -405,11 +470,14 @@ public class BusinessLogicPreparer implements ITargetCleaner {
      * file does not already exist. Synchronize this method to prevent concurrent writes in the
      * sharding case.
      * @param blString the string to cache
-     * @url the business logic request url containing suite and device information, useful for
-     * getting the correct cached file.
+     * @param baseUrl the base business logic request url containing suite info
+     * @param params the string of params for the business logic request containing device info
      */
-    private static synchronized void writeToCache(String blString, String url, boolean overwrite) {
-        File cachedFile = getCachedFile(url);
+    private static synchronized void writeToCache(String blString, String baseUrl, String params,
+            boolean overwrite) {
+        // baseUrl + params hashCode makes file unique, in case host runs invocations for different
+        // device builds and/or test suites using business logic
+        File cachedFile = getCachedFile(baseUrl, params);
         if (!cachedFile.exists() || overwrite) {
             // don't overwrite existing file, whether from previous shard or previous invocation
             try {
@@ -421,10 +489,35 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     }
 
     /**
-     * Get the cached business logic file given the base url used to retrieve this logic.
+     * Get the cached business logic file given the base url and params used to retrieve this logic.
      */
-    private static File getCachedFile(String url) {
-        return new File(System.getProperty("java.io.tmpdir"), BL_CACHE_FILE + url.hashCode());
+    private static File getCachedFile(String baseUrl, String params) {
+        int hashCode = (baseUrl + params).hashCode();
+        return new File(System.getProperty("java.io.tmpdir"), BL_CACHE_FILE + hashCode);
+    }
+
+    private String doPost(String baseUrl, String params) throws IOException {
+        String accessToken = getToken();
+        if (Strings.isNullOrEmpty(accessToken)) {
+            // Set API key on base URL
+            baseUrl += String.format("?key=%s", mApiKey);
+        }
+        URL url = new URL(baseUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("User-Agent", "BusinessLogicClient");
+        if (!Strings.isNullOrEmpty(accessToken)) {
+            // Set authorization access token in POST header
+            conn.setRequestProperty("Authorization", String.format("Bearer %s", accessToken));
+        }
+        // Send params in POST request body
+        conn.setDoOutput(true);
+        try (DataOutputStream wr = new DataOutputStream(conn.getOutputStream())) {
+            wr.writeBytes(params);
+        }
+        int responseCode = conn.getResponseCode();
+        CLog.d("Business Logic Service Response Code : %s", responseCode);
+        return StreamUtil.getStringFromStream(conn.getInputStream());
     }
 
     /**
