@@ -40,14 +40,19 @@ import com.android.tradefed.util.net.IHttpHelper;
 
 import com.google.api.client.auth.oauth2.Credential;
 import com.google.api.client.googleapis.auth.oauth2.GoogleCredential;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParserException;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.DataOutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -82,10 +87,11 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     /* Dynamic config constants */
     private static final String DYNAMIC_CONFIG_FEATURES_KEY = "business_logic_device_features";
     private static final String DYNAMIC_CONFIG_PROPERTIES_KEY = "business_logic_device_properties";
+    private static final String DYNAMIC_CONFIG_PACKAGES_KEY = "business_logic_device_packages";
+    private static final String DYNAMIC_CONFIG_EXTENDED_DEVICE_INFO_KEY =
+            "business_logic_extended_device_info";
     private static final String DYNAMIC_CONFIG_CONDITIONAL_TESTS_ENABLED_KEY =
             "conditional_business_logic_tests_enabled";
-    /* Format used to append the enabled attribute to the serialized business logic string. */
-    private static final String ENABLED_ATTRIBUTE_SNIPPET = ", \"%s\":%s }";
 
     @Option(name = "business-logic-url", description = "The URL to use when accessing the " +
             "business logic service, parameters not included", mandatory = true)
@@ -112,10 +118,6 @@ public class BusinessLogicPreparer implements ITargetCleaner {
             "suite invocation if retrieval of business logic fails.")
     private boolean mIgnoreFailure = false;
 
-    @Option(name="conditional-business-logic-tests-enabled",
-            description="Setting to true will ensure the device specific tests are executed.")
-    private boolean mConditionalTestsEnabled = false;
-
     @Option(name = "business-logic-connection-time", description = "Amount of time to attempt " +
             "connection to the business logic service, in seconds.")
     private int mMaxConnectionTime = DEFAULT_CONNECTION_TIME;
@@ -129,20 +131,20 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     @Override
     public void setUp(ITestDevice device, IBuildInfo buildInfo) throws TargetSetupError, BuildError,
             DeviceNotAvailableException {
-        String requestString = buildRequestString(device, buildInfo);
+        String requestParams = buildRequestParams(device, buildInfo);
+        String baseUrl = mUrl.replace(SUITE_PLACEHOLDER, getSuiteName());
         String businessLogicString = null;
         // use cached business logic string if options are set accordingly and cache is valid,
         // otherwise proceed with remote download.
-        if (!shouldReadCache() || (businessLogicString = readFromCache(requestString)) == null) {
+        if (!shouldReadCache()
+                || (businessLogicString = readFromCache(baseUrl, requestParams)) == null) {
             CLog.i("Attempting to connect to business logic service...");
         }
         long start = System.currentTimeMillis();
         while (businessLogicString == null
                 && System.currentTimeMillis() < (start + (mMaxConnectionTime * 1000))) {
             try {
-                URL request = new URL(requestString);
-                businessLogicString = StreamUtil.getStringFromStream(request.openStream());
-                businessLogicString = addRuntimeConfig(businessLogicString, buildInfo);
+                businessLogicString = doPost(baseUrl, requestParams);
             } catch (IOException e) {
                 // ignore, re-attempt connection with remaining time
                 CLog.d("BusinessLogic connection failure message: %s\nRetrying...", e.getMessage());
@@ -164,7 +166,7 @@ public class BusinessLogicPreparer implements ITargetCleaner {
         }
 
         if (shouldWriteCache()) {
-            writeToCache(businessLogicString, requestString, mCleanCache);
+            writeToCache(businessLogicString, baseUrl, requestParams, mCleanCache);
         }
         // Push business logic string to host file
         try {
@@ -191,28 +193,34 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     }
 
     /** Helper to populate the business logic service request with info about the device. */
-    private String buildRequestString(ITestDevice device, IBuildInfo buildInfo)
+    @VisibleForTesting
+    String buildRequestParams(ITestDevice device, IBuildInfo buildInfo)
             throws DeviceNotAvailableException {
         CompatibilityBuildHelper buildHelper = new CompatibilityBuildHelper(buildInfo);
-        String baseUrl = mUrl.replace(SUITE_PLACEHOLDER, getSuiteName());
         MultiMap<String, String> paramMap = new MultiMap<>();
         paramMap.put("suite_version", buildHelper.getSuiteVersion());
         paramMap.put("oem", String.valueOf(PropertyUtil.getManufacturer(device)));
-        String accessToken = getToken();
-        // Add api key (not authenticated) or Oath token, but not both.
-        if (Strings.isNullOrEmpty(accessToken)) {
-            paramMap.put("key", mApiKey);
-        } else {
-            paramMap.put("access_token", accessToken);
-        }
         for (String feature : getBusinessLogicFeatures(device, buildInfo)) {
             paramMap.put("features", feature);
         }
         for (String property : getBusinessLogicProperties(device, buildInfo)) {
             paramMap.put("properties", property);
         }
+        for (String pkg : getBusinessLogicPackages(device, buildInfo)) {
+            paramMap.put("packages", pkg);
+        }
+        for (String deviceInfo : getExtendedDeviceInfo(buildInfo)) {
+            paramMap.put("device_info", deviceInfo);
+        }
         IHttpHelper helper = new HttpHelper();
-        return helper.buildUrl(baseUrl, paramMap);
+        String paramString = helper.buildParameters(paramMap);
+        CLog.d("Built param string: \"%s\"", paramString);
+        return paramString;
+    }
+
+    @VisibleForTesting
+    String getSuiteName() {
+        return TestSuiteInfo.getInstance().getName().toLowerCase();
     }
 
     /* Get device properties list, with element format "<property_name>:<property_value>" */
@@ -254,47 +262,65 @@ public class BusinessLogicPreparer implements ITargetCleaner {
         }
     }
 
+    /* Get device packages list */
+    private List<String> getBusinessLogicPackages(ITestDevice device, IBuildInfo buildInfo)
+            throws DeviceNotAvailableException {
+        try {
+            List<String> dynamicConfigPackages = DynamicConfigFileReader.getValuesFromConfig(
+                    buildInfo, getSuiteName(), DYNAMIC_CONFIG_PACKAGES_KEY);
+            Set<String> devicePackages = device.getInstalledPackageNames();
+            dynamicConfigPackages.retainAll(devicePackages);
+            return dynamicConfigPackages;
+        } catch (XmlPullParserException | IOException e) {
+            CLog.e("Failed to pull business logic packages from dynamic config");
+            return new ArrayList<>();
+        }
+    }
+
+    /* Get extended device info*/
+    private List<String> getExtendedDeviceInfo(IBuildInfo buildInfo) {
+        List<String> extendedDeviceInfo = new ArrayList<>();
+        File deviceInfoPath = buildInfo.getFile(DeviceInfoCollector.DEVICE_INFO_DIR);
+        if (deviceInfoPath == null || !deviceInfoPath.exists()) {
+            CLog.w("Device Info directory was not created (Make sure you are not running plan " +
+                    "\"*ts-dev\" or including option -d/--skip-device-info)");
+            return extendedDeviceInfo;
+        }
+        List<String> requiredDeviceInfo = null;
+        try {
+            requiredDeviceInfo = DynamicConfigFileReader.getValuesFromConfig(
+                buildInfo, getSuiteName(), DYNAMIC_CONFIG_EXTENDED_DEVICE_INFO_KEY);
+        } catch (XmlPullParserException | IOException e) {
+            CLog.e("Failed to pull business logic Extended DeviceInfo from dynamic config. "
+                + "Error: %s", e);
+            return extendedDeviceInfo;
+        }
+        File ediFile = null;
+        try{
+            for (String ediEntry: requiredDeviceInfo) {
+                String[] fileAndKey = ediEntry.split(":");
+                ediFile = FileUtil
+                    .findFile(deviceInfoPath, fileAndKey[0] + ".deviceinfo.json");
+                String jsonString = FileUtil.readStringFromFile(ediFile);
+                JSONObject jsonObj = new JSONObject(jsonString);
+                String value = jsonObj.getString(fileAndKey[1]);
+                extendedDeviceInfo
+                    .add(String.format("%s:%s:%s", fileAndKey[0], fileAndKey[1], value));
+            }
+        }catch(JSONException | IOException e){
+            CLog.e("Failed to read or parse Extended DeviceInfo JSON file: %s. Error: %s",
+                ediFile.getAbsolutePath(), e);
+            return new ArrayList<>();
+        }
+        return extendedDeviceInfo;
+    }
+
     private boolean shouldReadCache() {
         return mCache && !mCleanCache;
     }
 
     private boolean shouldWriteCache() {
         return mCache || mCleanCache;
-    }
-
-    private String getSuiteName() {
-        return TestSuiteInfo.getInstance().getName().toLowerCase();
-    }
-
-    /**
-     * Append runtime configuration attributes to the end of the Json string.
-     * Determine if conditional tests should execute and add the value to the serialized business
-     * logic settings.
-     */
-    private String addRuntimeConfig(String businessLogicString, IBuildInfo buildInfo) {
-        int indexOfClosingParen = businessLogicString.lastIndexOf("}");
-        // Replace the closing paren with th enabled flag and closing paren. ex
-        // { "a":4 } -> {"a":4, "enabled":true }
-        return businessLogicString.substring(0, indexOfClosingParen) +
-                String.format(ENABLED_ATTRIBUTE_SNIPPET,
-                        BusinessLogicFactory.CONDITIONAL_TESTS_ENABLED,
-                        shouldExecuteConditionalTests(buildInfo));
-    }
-
-    /**
-     * Execute device specific test if enabled in config or through the command line.
-     * Otherwise skip all conditional tests.
-     */
-    private boolean shouldExecuteConditionalTests(IBuildInfo buildInfo) {
-        boolean enabledInConfig = false;
-        try {
-            String enabledInConfigValue = DynamicConfigFileReader.getValueFromConfig(
-                    buildInfo, getSuiteName(), DYNAMIC_CONFIG_CONDITIONAL_TESTS_ENABLED_KEY);
-            enabledInConfig = Boolean.parseBoolean(enabledInConfigValue);
-        } catch (XmlPullParserException | IOException e) {
-            CLog.e("Failed to pull business logic features from dynamic config");
-        }
-        return enabledInConfig || mConditionalTestsEnabled;
     }
 
     /**
@@ -305,11 +331,10 @@ public class BusinessLogicPreparer implements ITargetCleaner {
      * - The cached file is timestamped more than BL_CACHE_DAYS prior to now
      * In the last two cases, the file is deleted so an up-to-date configuration may be cached anew
      */
-    private static synchronized String readFromCache(String url) {
-        // url hashCode makes file unique, in case host runs invocations for different
+    private static synchronized String readFromCache(String baseUrl, String params) {
+        // baseUrl + params hashCode makes file unique, in case host runs invocations for different
         // device builds and/or test suites using business logic
-        String cachedString = null;
-        File cachedFile = getCachedFile(url);
+        File cachedFile = getCachedFile(baseUrl, params);
         if (!cachedFile.exists()) {
             CLog.i("No cached business logic found");
             return null;
@@ -319,7 +344,7 @@ public class BusinessLogicPreparer implements ITargetCleaner {
             Date cachedDate = cachedLogic.getTimestamp();
             if (System.currentTimeMillis() - cachedDate.getTime() < BL_CACHE_MILLIS) {
                 CLog.i("Using cached business logic from: %s", cachedDate.toString());
-                return cachedString = FileUtil.readStringFromFile(cachedFile);
+                return FileUtil.readStringFromFile(cachedFile);
             } else {
                 CLog.i("Cached business logic out-of-date, deleting cached file");
                 FileUtil.deleteFile(cachedFile);
@@ -336,11 +361,14 @@ public class BusinessLogicPreparer implements ITargetCleaner {
      * file does not already exist. Synchronize this method to prevent concurrent writes in the
      * sharding case.
      * @param blString the string to cache
-     * @url the business logic request url containing suite and device information, useful for
-     * getting the correct cached file.
+     * @param baseUrl the base business logic request url containing suite info
+     * @param params the string of params for the business logic request containing device info
      */
-    private static synchronized void writeToCache(String blString, String url, boolean overwrite) {
-        File cachedFile = getCachedFile(url);
+    private static synchronized void writeToCache(String blString, String baseUrl, String params,
+            boolean overwrite) {
+        // baseUrl + params hashCode makes file unique, in case host runs invocations for different
+        // device builds and/or test suites using business logic
+        File cachedFile = getCachedFile(baseUrl, params);
         if (!cachedFile.exists() || overwrite) {
             // don't overwrite existing file, whether from previous shard or previous invocation
             try {
@@ -352,10 +380,35 @@ public class BusinessLogicPreparer implements ITargetCleaner {
     }
 
     /**
-     * Get the cached business logic file given the base url used to retrieve this logic.
+     * Get the cached business logic file given the base url and params used to retrieve this logic.
      */
-    private static File getCachedFile(String url) {
-        return new File(System.getProperty("java.io.tmpdir"), BL_CACHE_FILE + url.hashCode());
+    private static File getCachedFile(String baseUrl, String params) {
+        int hashCode = (baseUrl + params).hashCode();
+        return new File(System.getProperty("java.io.tmpdir"), BL_CACHE_FILE + hashCode);
+    }
+
+    private String doPost(String baseUrl, String params) throws IOException {
+        String accessToken = getToken();
+        if (Strings.isNullOrEmpty(accessToken)) {
+            // Set API key on base URL
+            baseUrl += String.format("?key=%s", mApiKey);
+        }
+        URL url = new URL(baseUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("User-Agent", "BusinessLogicClient");
+        if (!Strings.isNullOrEmpty(accessToken)) {
+            // Set authorization access token in POST header
+            conn.setRequestProperty("Authorization", String.format("Bearer %s", accessToken));
+        }
+        // Send params in POST request body
+        conn.setDoOutput(true);
+        try (DataOutputStream wr = new DataOutputStream(conn.getOutputStream())) {
+            wr.writeBytes(params);
+        }
+        int responseCode = conn.getResponseCode();
+        CLog.d("Business Logic Service Response Code : %s", responseCode);
+        return StreamUtil.getStringFromStream(conn.getInputStream());
     }
 
     /**
