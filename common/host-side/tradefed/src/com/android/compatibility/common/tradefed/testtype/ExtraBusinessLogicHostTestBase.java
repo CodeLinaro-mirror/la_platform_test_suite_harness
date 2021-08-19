@@ -61,8 +61,8 @@ public abstract class ExtraBusinessLogicHostTestBase
             return;
         }
 
-        BusinessLogicExecutor executor =
-                new BusinessLogicHostExecutor(getDevice(), getBuild(), this);
+        BusinessLogicExecutor executor = new BusinessLogicHostExecutor(
+                getDevice(), getBuild(), this, mBusinessLogic.getRedactionRegexes());
         for (String extraBusinessLogic : getExtraBusinessLogics()) {
             if (!mBusinessLogic.hasLogicFor(extraBusinessLogic)) {
                 throw new RuntimeException(String.format(
