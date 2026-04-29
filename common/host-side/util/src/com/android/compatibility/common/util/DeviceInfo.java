@@ -30,8 +30,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.io.File;
 import java.io.EOFException;
+import java.io.File;
 
 /**
  * Collect device information from host and write to a JSON file.
@@ -54,14 +54,11 @@ public abstract class DeviceInfo extends BaseHostJUnit4Test {
         FileInputStreamSource source = null;
         try {
             jsonFile = FileUtil.createTempFile(getClass().getSimpleName(), FILE_SUFFIX);
-            try {
-                collectDeviceInfo(jsonFile);
-            } finally {
-                // If file is empty throw exception so it is not copied to the results.
-                if (jsonFile != null && jsonFile.exists() &&
-                        jsonFile.length() == 0) {
-                    throw new EOFException(String.format("File is empty: %s", deviceInfoName));
-                }
+            collectDeviceInfo(jsonFile);
+            // If file is empty throw exception so it is not copied to the results.
+            // Note: Successful collections are never 0 bytes as they contain at least '{}'.
+            if (jsonFile != null && jsonFile.exists() && jsonFile.length() == 0) {
+                throw new EOFException(String.format("File is empty: %s", deviceInfoName));
             }
             source = new FileInputStreamSource(jsonFile);
             mLogger.addTestLog(deviceInfoName, LogDataType.TEXT, source);
