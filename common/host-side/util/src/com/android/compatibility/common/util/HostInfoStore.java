@@ -55,9 +55,12 @@ public class HostInfoStore extends InfoStore {
      */
     @Override
     public void close() throws Exception {
-        mJsonWriter.endObject();
-        mJsonWriter.flush();
-        mJsonWriter.close();
+        try {
+            mJsonWriter.endObject();
+        } finally {
+            mJsonWriter.flush();
+            mJsonWriter.close();
+        }
     }
 
     /**
