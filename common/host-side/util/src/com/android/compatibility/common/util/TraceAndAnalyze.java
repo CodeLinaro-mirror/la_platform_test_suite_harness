@@ -17,6 +17,7 @@ package com.android.compatibility.common.util;
 
 import com.android.tradefed.device.DeviceNotAvailableException;
 import com.android.tradefed.device.INativeDevice;
+import com.android.tradefed.device.TestDeviceState;
 import com.android.tradefed.log.LogUtil.CLog;
 import com.android.tradefed.result.FileInputStreamSource;
 import com.android.tradefed.result.InputStreamSource;
@@ -26,6 +27,8 @@ import com.android.tradefed.util.FileUtil;
 import com.android.tradefed.util.IRunUtil;
 import com.android.tradefed.util.RunUtil;
 import com.android.tradefed.util.SearchArtifactUtil;
+
+import com.google.common.base.Stopwatch;
 
 import perfetto.protos.File.TraceSummary;
 import perfetto.protos.V2Metric.TraceMetricV2Bundle;
@@ -290,6 +293,68 @@ public class TraceAndAnalyze {
     }
 
     /**
+     * Start the trace and analyze process where there's an expectation of losing the adb connection
+     * for part of the trace.
+     *
+     * <p>This is a highly specialized version of this functionality which is less robust.
+     * <b>Whenever possible, use traceAndAnalyze() or traceAndAnalyzeAsync() instead of this.</b>
+     *
+     * <p>For this method, the adb connection must be active in each of these cases:
+     *
+     * <ul>
+     *   <li>When this method is called
+     *   <li>Until after this method returns
+     *   <li>Before {@code traceDurationMs} (passed to the constructor) has passed from when this
+     *       method returns
+     * </ul>
+     *
+     * <p>This method initially acts like traceAndAnalyze(), synchronously waiting until the
+     * perfetto trace has been started on the device. But then it returns and acts like
+     * traceAndAnalyzeAsync(), except that if the device becomes unavailable during our trace
+     * duration, we don't immediately fail.
+     *
+     * <p>The Future will do one of the following:
+     *
+     * <ul>
+     *   <li>Return a TraceSummary corresponding to what the spec asked for.
+     *   <li>Throw a DeviceNotAvailableException, indicating the device did not come back online
+     *       within {@code traceDurationMs}
+     *   <li>Throw an InternalException
+     * </ul>
+     *
+     * @param executor An ExecutorService which the caller has already setup. This method only uses
+     *     one thread.
+     * @return A Future as described in this function's documentation.
+     * @throws An exception if there are issues starting the perfetto trace.
+     */
+    public Future<TraceSummary> traceAndAnalyzeAcrossLossOfAdb(ExecutorService executor)
+            throws DeviceNotAvailableException, InternalException {
+        class MyCallable implements Callable<TraceSummary> {
+            private final TraceAndAnalyze ta;
+
+            MyCallable(TraceAndAnalyze ta) {
+                this.ta = ta;
+            }
+
+            @Override
+            public TraceSummary call() throws Exception {
+                try {
+                    ta.waitForPerfettoIgnoringDeviceNotAvailable();
+                    // Note this can throw DeviceNotAvailableException.
+                    return ta.analyzeTrace();
+                } finally {
+                    ta.cleanupFiles();
+                }
+            }
+        }
+
+        // This can throw DeviceNotAvailableException.
+        launchPerfetto();
+        MyCallable callable = new MyCallable(this);
+        return executor.submit(callable);
+    }
+
+    /**
      * Stop the perfetto trace.
      *
      * <p>This can be useful when using traceAndAnalyzeAsync() if, instead of relying on
@@ -368,12 +433,18 @@ public class TraceAndAnalyze {
         }
     }
 
+    // When run on the shell of the device, this command will give a non-zero
+    // exit code when perfetto is no longer alive.
+    private String getCheckPerfettoAliveCommand() {
+        String checkAlive = "ps -p " + mPerfettoPid + " ";
+        String discardAllOutput = "2> /dev/null > /dev/null";
+        return checkAlive + discardAllOutput;
+    }
+
     private void waitForPerfetto() throws DeviceNotAvailableException {
         // This loops until the perfetto process is gone, sleeping for 1 second
         // between each time we check.
-        String checkAlive = "ps -p " + mPerfettoPid + " ";
-        String discardAllOutput = "2> /dev/null > /dev/null";
-        String loopCondition = checkAlive + discardAllOutput;
+        String loopCondition = getCheckPerfettoAliveCommand();
         String innerLoop = "sleep 1;";
 
         String cmd = "while " + loopCondition + "; do " + innerLoop + "done";
@@ -382,6 +453,54 @@ public class TraceAndAnalyze {
         if (result.getStatus() == CommandStatus.TIMED_OUT) {
             CLog.w("Perfetto ran longer than " + mPerfettoTimeoutMs + "ms; killing it.");
             stopPerfetto();
+        }
+    }
+
+    /**
+     * @return Milliseconds remaining until the perfetto timeout expires. This can be negative,
+     *     which indicates the timeout has been exceeded.
+     */
+    private long getRemainingTimeoutMs(Stopwatch stopwatch) {
+        return mPerfettoTimeoutMs - stopwatch.elapsed(TimeUnit.MILLISECONDS);
+    }
+
+    private void waitForPerfettoIgnoringDeviceNotAvailable() throws InterruptedException {
+        String aliveCommand = getCheckPerfettoAliveCommand();
+        Stopwatch stopwatch = Stopwatch.createStarted();
+        long msBeforeTimeoutFailure;
+        while ((msBeforeTimeoutFailure = getRemainingTimeoutMs(stopwatch)) > 0) {
+            try {
+                // It is both more efficient to stall on this (vs. issuing
+                // executeShellV2Command()s), and also results in far fewer
+                // spurious exceptions output in the host log.
+                mDevice.waitForDeviceOnline(msBeforeTimeoutFailure);
+            } catch (DeviceNotAvailableException e) {
+                // Didn't come online in time.
+                break;
+            }
+
+            CommandStatus status = CommandStatus.EXCEPTION;
+            try {
+                status = mDevice.executeShellV2Command(aliveCommand).getStatus();
+            } catch (DeviceNotAvailableException e) {
+                // We started the command call with adb connectivity, but
+                // lost it mid-call.  We just ignore this.
+            }
+            if (status == CommandStatus.FAILED) {
+                // "FAILED" for the aliveCommand indicates perfetto is no longer
+                // running.  This is success for us.
+                return;
+            }
+            if (mDevice.getDeviceState() == TestDeviceState.ONLINE) {
+                // We want to wait at least 10 seconds between shell commands.
+                RunUtil.getDefault().sleep(10 * 1000);
+            }
+        }
+        CLog.w("Perfetto ran longer than " + mPerfettoTimeoutMs + "ms; attempting to kill it.");
+        try {
+            stopPerfetto();
+        } catch (DeviceNotAvailableException e) {
+            // Per our method name, we ignore this.
         }
     }
 
