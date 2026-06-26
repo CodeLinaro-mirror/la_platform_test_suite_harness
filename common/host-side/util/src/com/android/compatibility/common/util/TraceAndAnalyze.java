@@ -40,7 +40,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -275,21 +274,7 @@ public class TraceAndAnalyze {
      * @return A Future as described in this functions documentation.
      */
     public Future<TraceSummary> traceAndAnalyzeAsync(ExecutorService executor) {
-        class MyCallable implements Callable<TraceSummary> {
-            public final TraceAndAnalyze ta;
-
-            MyCallable(TraceAndAnalyze ta) {
-                this.ta = ta;
-            }
-
-            @Override
-            public TraceSummary call() throws Exception {
-                return ta.traceAndAnalyze();
-            }
-        }
-
-        MyCallable callable = new MyCallable(this);
-        return executor.submit(callable);
+        return executor.submit(this::traceAndAnalyze);
     }
 
     /**
@@ -329,29 +314,18 @@ public class TraceAndAnalyze {
      */
     public Future<TraceSummary> traceAndAnalyzeAcrossLossOfAdb(ExecutorService executor)
             throws DeviceNotAvailableException, InternalException {
-        class MyCallable implements Callable<TraceSummary> {
-            private final TraceAndAnalyze ta;
-
-            MyCallable(TraceAndAnalyze ta) {
-                this.ta = ta;
-            }
-
-            @Override
-            public TraceSummary call() throws Exception {
-                try {
-                    ta.waitForPerfettoIgnoringDeviceNotAvailable();
-                    // Note this can throw DeviceNotAvailableException.
-                    return ta.analyzeTrace();
-                } finally {
-                    ta.cleanupFiles();
-                }
-            }
-        }
-
         // This can throw DeviceNotAvailableException.
         launchPerfetto();
-        MyCallable callable = new MyCallable(this);
-        return executor.submit(callable);
+        return executor.submit(
+                () -> {
+                    try {
+                        waitForPerfettoIgnoringDeviceNotAvailable();
+                        // Note this can throw DeviceNotAvailableException.
+                        return analyzeTrace();
+                    } finally {
+                        cleanupFiles();
+                    }
+                });
     }
 
     /**
