@@ -657,12 +657,18 @@ public class TraceAndAnalyze {
         return traceSummary;
     }
 
-    private void cleanupFiles() throws DeviceNotAvailableException {
+    private void cleanupFiles() {
         // These operations won't throw exceptions if the files don't exist.
         // So this is fine to run after a failed attempt, or before a new
         // run to make sure there's no cruft around.
-        mDevice.deleteFile(getPerfettoConfigDevicePath());
-        mDevice.deleteFile(getPerfettoTraceDevicePath());
+        try {
+            mDevice.deleteFile(getPerfettoConfigDevicePath());
+            mDevice.deleteFile(getPerfettoTraceDevicePath());
+        } catch (DeviceNotAvailableException e) {
+            // Our cleanup is best effort.  Swallow this exception.
+            CLog.w("cleanupFiles() lost contact with the device:");
+            CLog.w(e);
+        }
     }
 
     private void setupFiles() throws DeviceNotAvailableException {
