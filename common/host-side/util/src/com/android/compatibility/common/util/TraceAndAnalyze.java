@@ -256,7 +256,10 @@ public class TraceAndAnalyze {
     }
 
     /**
-     * Start the trace and analysis process, returning a Future,
+     * Start the trace and analysis process, returning a Future.
+     *
+     * <p>This method blocks until the trace has begun, and then returns as the trace and analysis
+     * happen asynchronously.
      *
      * <p>The Future will do one of the following:
      *
@@ -271,10 +274,29 @@ public class TraceAndAnalyze {
      *
      * @param executor An ExecutorService which the caller has already setup. This method only uses
      *     one thread.
-     * @return A Future as described in this functions documentation.
+     * @return A Future as described in this function's documentation.
+     * @throws DeviceNotAvailableException if we cannot access the given device while launching
+     *     perfetto.
+     * @throws InternalException if an unrecoverable issue occurred within this logic while
+     *     launching perfetto.
      */
-    public Future<TraceSummary> traceAndAnalyzeAsync(ExecutorService executor) {
-        return executor.submit(this::traceAndAnalyze);
+    public Future<TraceSummary> traceAndAnalyzeAsync(ExecutorService executor)
+            throws DeviceNotAvailableException, InternalException {
+        try {
+            launchPerfetto();
+            return executor.submit(
+                    () -> {
+                        try {
+                            waitForPerfetto();
+                            return analyzeTrace();
+                        } finally {
+                            cleanupFiles();
+                        }
+                    });
+        } catch (Exception e) {
+            cleanupFiles();
+            throw e;
+        }
     }
 
     /**
@@ -293,10 +315,8 @@ public class TraceAndAnalyze {
      *       method returns
      * </ul>
      *
-     * <p>This method initially acts like traceAndAnalyze(), synchronously waiting until the
-     * perfetto trace has been started on the device. But then it returns and acts like
-     * traceAndAnalyzeAsync(), except that if the device becomes unavailable during our trace
-     * duration, we don't immediately fail.
+     * <p>This method acts similarly to traceAndAnalyzeAsync(), except that if the device becomes
+     * unavailable during our trace duration, we don't immediately fail.
      *
      * <p>The Future will do one of the following:
      *
@@ -310,22 +330,28 @@ public class TraceAndAnalyze {
      * @param executor An ExecutorService which the caller has already setup. This method only uses
      *     one thread.
      * @return A Future as described in this function's documentation.
-     * @throws An exception if there are issues starting the perfetto trace.
+     * @throws DeviceNotAvailableException if we cannot access the given device while launching
+     *     perfetto.
+     * @throws InternalException if an unrecoverable issue occurred within this logic while
+     *     launching perfetto.
      */
     public Future<TraceSummary> traceAndAnalyzeAcrossLossOfAdb(ExecutorService executor)
             throws DeviceNotAvailableException, InternalException {
-        // This can throw DeviceNotAvailableException.
-        launchPerfetto();
-        return executor.submit(
-                () -> {
-                    try {
-                        waitForPerfettoIgnoringDeviceNotAvailable();
-                        // Note this can throw DeviceNotAvailableException.
-                        return analyzeTrace();
-                    } finally {
-                        cleanupFiles();
-                    }
-                });
+        try {
+            launchPerfetto();
+            return executor.submit(
+                    () -> {
+                        try {
+                            waitForPerfettoIgnoringDeviceNotAvailable();
+                            return analyzeTrace();
+                        } finally {
+                            cleanupFiles();
+                        }
+                    });
+        } catch (Exception e) {
+            cleanupFiles();
+            throw e;
+        }
     }
 
     /**
@@ -378,10 +404,11 @@ public class TraceAndAnalyze {
     private void launchPerfetto() throws DeviceNotAvailableException, InternalException {
         // To keep the logic easier to maintain, we launch perfetto in the
         // background whether we're using the blocking or asynchronous
-        // invocation.
+        // invocation.  But we use --background-wait to make sure perfetto
+        // is up and running before we return.
         String cmd =
                 PERFETTO_CMD
-                        + " --background "
+                        + " --background-wait "
                         + " --config "
                         + getPerfettoConfigDevicePath()
                         + " --txt"
@@ -395,8 +422,8 @@ public class TraceAndAnalyze {
             throw new InternalException(errMsg, InternalException.DEVICE_COMMAND_FAILURE);
         }
 
-        // By using the --background option, this command returns immediately,
-        // giving the process ID (pid) of perfetto running on the device.
+        // By using the --background-wait option, this command returns once
+        // perfetto is up and running, giving the process ID (pid) of perfetto.
         // Note the stdout includes a newline character, so we need to trim().
         String pidStr = result.getStdout().trim();
         try {
