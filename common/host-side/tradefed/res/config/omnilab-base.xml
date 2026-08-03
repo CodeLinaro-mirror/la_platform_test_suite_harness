@@ -23,11 +23,28 @@
         access to the API. To create xTS reports for non-xTS tests, this
         configuration includes the xTS build provider, preparer and reporters.
       -->
+    <device name="device">
+        <!-- xTS reporters get build attributes from the first build info. -->
+        <build_provider class="com.android.compatibility.common.tradefed.build.CompatibilityBuildProvider" />
+    </device>
 
-    <!-- Provide build attributes to xTS reporters -->
-    <build_provider class="com.android.compatibility.common.tradefed.build.CompatibilityBuildProvider" />
+    <device name="downloader" isFake="true">
+        <option name="null-device" value="true" />
+        <!--
+            This provider supports the common options to downloads files.
+            The user should use key-to-copy to make the
+            MergeMultiBuildTargetPreparer copy files to the other build info.
+          -->
+        <build_provider class="com.google.android.tradefed.build.DeviceLaunchControlProvider" />
+    </device>
+
+    <multi_pre_target_preparer class="com.android.tradefed.targetprep.multi.MergeMultiBuildTargetPreparer">
+        <option name="src-device" value="downloader" />
+        <option name="dest-device" value="device" />
+    </multi_pre_target_preparer>
 
     <!--
+        TradeFed applies the following preparers to the real device only.
         The default lab-preparers include GoogleDeviceFlasherPreparer which
         dynamically loads classes not in AOSP. The user should set
         gdevice-flash:disable or override device-updater template.
