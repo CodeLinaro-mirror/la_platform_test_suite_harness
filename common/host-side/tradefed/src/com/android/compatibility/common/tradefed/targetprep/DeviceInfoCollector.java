@@ -23,6 +23,7 @@ import com.android.tradefed.config.Option;
 import com.android.tradefed.config.OptionClass;
 import com.android.tradefed.device.DeviceNotAvailableException;
 import com.android.tradefed.device.ITestDevice;
+import com.android.tradefed.device.NativeDevice;
 import com.android.tradefed.invoker.TestInformation;
 import com.android.tradefed.log.ITestLogger;
 import com.android.tradefed.log.LogUtil.CLog;
@@ -113,6 +114,9 @@ public class DeviceInfoCollector extends ApkInstrumentationPreparer implements I
             return;
         }
         ITestDevice device = testInfo.getDevice();
+        if (device instanceof NativeDevice) {
+            ((NativeDevice) device).batchPrefetchStartupBuildProps();
+        }
         IBuildInfo buildInfo = testInfo.getBuildInfo();
         DevicePropertyInfo devicePropertyInfo =
                 DevicePropertyInfo.newBuilder()
