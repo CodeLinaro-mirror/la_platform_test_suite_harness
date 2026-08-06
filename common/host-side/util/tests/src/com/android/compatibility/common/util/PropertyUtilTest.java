@@ -134,4 +134,32 @@ public class PropertyUtilTest {
 
         assertEquals(202404, PropertyUtil.getVsrApiLevel(mMockDevice));
     }
+
+    @Test
+    public void testGetClientIds_legacyOrder() throws DeviceNotAvailableException {
+        String legacyOutput =
+                "Row: 0 _id=35, name=use_location_for_services, value=1\n" +
+                "Row: 1 _id=163, name=client_id, value=android-google\n" +
+                "Row: 2 _id=164, name=search_client_id, value=ms-android-google\n";
+        when(mMockDevice.executeShellCommand("content query --uri content://com.google.settings/partner"))
+                .thenReturn(legacyOutput);
+
+        var clientIds = PropertyUtil.getClientIds(mMockDevice);
+        assertEquals("android-google", clientIds.get("client_id"));
+        assertEquals("ms-android-google", clientIds.get("search_client_id"));
+    }
+
+    @Test
+    public void testGetClientIds_newOrder() throws DeviceNotAvailableException {
+        String newOutput =
+                "Row: 0 name=use_location_for_services, _id=35, value=1\n" +
+                "Row: 1 name=client_id, _id=108, value=android-samsung-ss\n" +
+                "Row: 2 name=search_client_id, _id=109, value=ms-android-uscellular-us-rvc3\n";
+        when(mMockDevice.executeShellCommand("content query --uri content://com.google.settings/partner"))
+                .thenReturn(newOutput);
+
+        var clientIds = PropertyUtil.getClientIds(mMockDevice);
+        assertEquals("android-samsung-ss", clientIds.get("client_id"));
+        assertEquals("ms-android-uscellular-us-rvc3", clientIds.get("search_client_id"));
+    }
 }
