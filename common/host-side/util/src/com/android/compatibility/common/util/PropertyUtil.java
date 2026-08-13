@@ -157,7 +157,8 @@ public class PropertyUtil {
         String queryOutput = device.executeShellCommand(GOOGLE_SETTINGS_QUERY);
         for (String line : queryOutput.split("[\\r?\\n]+")) {
             // Expected line format: "Row: 1 _id=123, name=<property_name>, value=<property_value>"
-            Pattern pattern = Pattern.compile("name=([a-z_]*), value=(.*)$");
+            // or "Row: 3 name=<property_name>, _id=108, value=<property_value>"
+            Pattern pattern = Pattern.compile("name=([a-z_]+).*, value=([^,\\r\\n]+)");
             Matcher matcher = pattern.matcher(line);
             if (matcher.find()) {
                 String name = matcher.group(1);
