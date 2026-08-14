@@ -126,6 +126,12 @@ public class BusinessLogicPreparerTest {
             "Row: 2 _id=162, name=data_store_version, value=3\n" +
             "Row: 3 _id=163, name=client_id, value=android-google\n" +
             "Row: 4 _id=164, name=search_client_id, value=ms-android-google\n";
+    private static final String PARTNER_CONTENT_ALT_ORDER =
+            "Row: 0 name=use_location_for_services, _id=35, value=1\n" +
+            "Row: 1 name=network_location_opt_in, _id=57, value=1\n" +
+            "Row: 2 name=data_store_version, _id=162, value=3\n" +
+            "Row: 3 name=client_id, _id=163, value=android-google\n" +
+            "Row: 4 name=search_client_id, _id=164, value=ms-android-google\n";
     private static final String RO_BRAND = "ro.product.brand";
     private static final String RO_FIRST_API_LEVEL = "ro.product.first_api_level";
     private static final String RO_MANIFACTURER = "ro.product.manufacturer";
@@ -236,6 +242,15 @@ public class BusinessLogicPreparerTest {
     }
 
     @Test
+    public void testBuildRequestString_partnerContentAltOrder() throws Exception {
+        Map<String, String> attributes = new HashMap<>();
+        File jsonPath = createTestDeviceInfoJSONFile("MemoryDeviceInfo", MEMORY_DEVICE_INFO_JSON);
+        mMockBuildInfo.setFile(DeviceInfoCollector.DEVICE_INFO_DIR, jsonPath, "v1");
+        mMockBuildInfo.addBuildAttribute(CompatibilityBuildHelper.SUITE_VERSION, "v1");
+        testBuildRequestString(16, attributes, PARTNER_CONTENT_ALT_ORDER);
+    }
+
+    @Test
     public void testBuildRequestString_deviceDirDoesntExists() throws Exception {
         Map<String, String> attributes = new HashMap<>();
         // Setup BuildInfo attributes.
@@ -276,6 +291,10 @@ public class BusinessLogicPreparerTest {
     }
 
     private void testBuildRequestString(int expectedParams, Map<String, String> attributes) throws Exception {
+        testBuildRequestString(expectedParams, attributes, PARTNER_CONTENT);
+    }
+
+    private void testBuildRequestString(int expectedParams, Map<String, String> attributes, String partnerContent) throws Exception {
         for (String key: attributes.keySet()) {
             mMockBuildInfo.addBuildAttribute(key, attributes.get(key));
         }
@@ -291,7 +310,7 @@ public class BusinessLogicPreparerTest {
         mMockBuildInfo.setFile(CONFIG_VERSION + "ats", configFile, CONFIG_VERSION + "ats");
         when(mMockDevice.executeShellCommand(LIST_FEATURE_QUERY)).thenReturn(FEATURES);
         // In getBusinessLogicProperties.
-        when(mMockDevice.executeShellCommand(GOOGLE_SETTINGS_QUERY)).thenReturn(PARTNER_CONTENT);
+        when(mMockDevice.executeShellCommand(GOOGLE_SETTINGS_QUERY)).thenReturn(partnerContent);
         when(mMockDevice.getProperty(RO_BRAND)).thenReturn("BRAND_NAME");
         when(mMockDevice.getProperty(RO_FIRST_API_LEVEL)).thenReturn("26");
         when(mMockDevice.getProperty(RO_MANIFACTURER)).thenReturn("MANUFACTURER_NAME");
