@@ -16,14 +16,11 @@
 package com.android.compatibility.common.tradefed.testtype.suite;
 
 import com.android.compatibility.common.tradefed.build.CompatibilityBuildHelper;
-import com.android.compatibility.common.tradefed.testtype.ISubPlan;
-import com.android.compatibility.common.tradefed.testtype.SubPlan;
 import com.android.compatibility.common.tradefed.testtype.retry.RetryFactoryTest;
 import com.android.ddmlib.Log.LogLevel;
 import com.android.tradefed.build.IBuildInfo;
 import com.android.tradefed.config.IConfiguration;
 import com.android.tradefed.config.Option;
-import com.android.tradefed.config.Option.Importance;
 import com.android.tradefed.config.OptionClass;
 import com.android.tradefed.log.LogUtil.CLog;
 import com.android.tradefed.testtype.IAbi;
@@ -31,12 +28,11 @@ import com.android.tradefed.testtype.suite.BaseTestSuite;
 import com.android.tradefed.testtype.suite.SuiteModuleLoader;
 import com.android.tradefed.testtype.suite.SuiteTestFilter;
 import com.android.tradefed.testtype.suite.TestSuiteInfo;
-import com.android.tradefed.util.xml.AbstractXmlParser.ParseException;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
-import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,18 +43,21 @@ import java.util.Set;
 @OptionClass(alias = "compatibility")
 public final class CompatibilityTestSuite extends BaseTestSuite {
 
-    public static final String SUBPLAN_OPTION = "subplan";
+    public static final String SUBPLAN_IN_LOCAL_RETRY_OPTION = "subplan-in-local-retry";
 
     // TODO: remove this option when CompatibilityTest goes away
-    @Option(name = RetryFactoryTest.RETRY_OPTION,
+    @Option(
+            name = RetryFactoryTest.RETRY_OPTION,
             shortName = 'r',
             description = "Copy of --retry from CompatibilityTest to prevent using it.")
     private Integer mRetrySessionId = null;
 
-    @Option(name = SUBPLAN_OPTION,
-            description = "the subplan to run",
-            importance = Importance.IF_UNSET)
-    private String mSubPlan;
+    @Option(
+            name = SUBPLAN_IN_LOCAL_RETRY_OPTION,
+            description =
+                    "Whether to treat subplan runs as in-local-retry mode to skip dumping"
+                            + " module configuration files (saving disk space in local xTS runs).")
+    private boolean mSubPlanInLocalRetry = true;
 
     private CompatibilityBuildHelper mBuildHelper;
 
@@ -101,34 +100,14 @@ public final class CompatibilityTestSuite extends BaseTestSuite {
         return super.loadTests();
     }
 
-    /**
-     * Sets the include/exclude filters up based on if a module name was given or whether this is a
-     * retry run.
-     */
+    /** Sets the include/exclude filters up based on subplans or module names. */
     @Override
-    final protected void setupFilters(File testDir) throws FileNotFoundException {
-        if (mSubPlan != null) {
-            try {
-                File subPlanFile = new File(mBuildHelper.getSubPlansDir(), mSubPlan + ".xml");
-                if (!subPlanFile.exists()) {
-                    throw new IllegalArgumentException(
-                            String.format("Could not retrieve subplan \"%s\"", mSubPlan));
-                }
-                InputStream subPlanInputStream = new FileInputStream(subPlanFile);
-                ISubPlan subPlan = new SubPlan();
-                subPlan.parse(subPlanInputStream);
-                // Set include/exclude filter is additive
-                setIncludeFilter(subPlan.getIncludeFilters());
-                setExcludeFilter(subPlan.getExcludeFilters());
-                // In subplan mode which are also used for local retry, avoid relogging the
-                // module configuration
-                setInLocalRetry(true);
-            } catch (ParseException e) {
-                throw new RuntimeException(
-                        String.format("Unable to find or parse subplan %s", mSubPlan), e);
-            }
-        }
+    @VisibleForTesting
+    protected void setupFilters(File testDir) throws FileNotFoundException {
         super.setupFilters(testDir);
+        if (mSubPlanInLocalRetry && !getSubPlans().isEmpty()) {
+            setInLocalRetry(true);
+        }
     }
 
     /**
