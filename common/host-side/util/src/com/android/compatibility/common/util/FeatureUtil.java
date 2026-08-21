@@ -32,6 +32,7 @@ public class FeatureUtil {
     public static final String LOW_RAM_FEATURE = "android.hardware.ram.low";
     public static final String PC_FEATURE = "android.hardware.type.pc";
     public static final String TELEPHONY_FEATURE = "android.hardware.telephony";
+    public static final String FEATURE_TELEPHONY_CALLING = "android.hardware.telephony.calling";
     public static final String TV_FEATURE = "android.hardware.type.television";
     public static final String WATCH_FEATURE = "android.hardware.type.watch";
     public static final String FEATURE_MICROPHONE = "android.hardware.microphone";
@@ -125,6 +126,12 @@ public class FeatureUtil {
     /** Returns true if the device has feature TELEPHONY_FEATURE */
     public static boolean hasTelephony(ITestDevice device) throws DeviceNotAvailableException {
         return hasSystemFeature(device, TELEPHONY_FEATURE);
+    }
+
+    /** Returns true if the device has feature FEATURE_TELEPHONY_CALLING */
+    public static boolean hasTelephonyCalling(ITestDevice device)
+            throws DeviceNotAvailableException {
+        return hasSystemFeature(device, FEATURE_TELEPHONY_CALLING);
     }
 
     /** Returns true if the device has feature FEATURE_MICROPHONE */
